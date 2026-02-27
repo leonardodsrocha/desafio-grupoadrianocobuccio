@@ -1,0 +1,40 @@
+# Variáveis de ambiente
+api/.env
+api/.env.*
+!api/.env.example
+
+# Dependências
+api/vendor/
+node_modules/
+
+# Build / cache Laravel
+api/bootstrap/cache/*.php
+api/storage/framework/cache/*
+!api/storage/framework/cache/.gitkeep
+api/storage/framework/sessions/*
+!api/storage/framework/sessions/.gitkeep
+api/storage/framework/views/*
+!api/storage/framework/views/.gitkeep
+api/storage/framework/testing/*
+!api/storage/framework/testing/.gitkeep
+api/storage/app/public/*
+!api/storage/app/public/.gitkeep
+api/storage/logs/*.log
+
+# Symlink criado pelo entrypoint (aponta para path interno do container)
+api/public/storage
+
+# Cache de testes
+.phpunit.result.cache
+api/.phpunit.result.cache
+
+# Build Vite
+dist/
+
+# Docker overrides
+docker-compose.override.yml
+
+# Sistema operacional
+.DS_Store
+Thumbs.db
+*.log

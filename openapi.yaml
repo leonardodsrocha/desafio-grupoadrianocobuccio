@@ -1,0 +1,1282 @@
+openapi: 3.0.3
+
+info:
+  title: Carteira Digital — API
+  description: |
+    API RESTful de carteira financeira desenvolvida como desafio técnico.
+
+    ## Autenticação
+    A maioria dos endpoints exige um **Bearer Token** obtido via `POST /api/auth/login`.
+    Informe o token no header: `Authorization: Bearer <token>`
+
+    ## Rate Limiting
+    - Rotas públicas: `throttle:auth` (60 req/min)
+    - Rotas autenticadas: `throttle:api` (120 req/min)
+
+    ## Tipos de Transferência
+    - **PIX** — Liquidação imediata e síncrona
+    - **DOC/TED** — Débito imediato, crédito assíncrono (delay configurável por `DOC_TED_DELAY_SECONDS`)
+  version: "1.0.0"
+  contact:
+    name: Leonardo
+
+servers:
+  - url: http://localhost:8000
+    description: Docker local
+
+tags:
+  - name: Sistema
+    description: Endpoints de monitoramento
+  - name: Auth
+    description: Cadastro, login, verificação de e-mail e redefinição de senha
+  - name: Conta
+    description: Dados da conta do usuário autenticado
+  - name: Chaves Pix
+    description: Gerenciamento de chaves Pix (celular)
+  - name: Favoritos
+    description: Contas favoritas para transferência rápida
+  - name: Transações
+    description: Depósitos, transferências e estornos
+
+# ---------------------------------------------------------------------------
+# Security Scheme
+# ---------------------------------------------------------------------------
+components:
+  securitySchemes:
+    BearerAuth:
+      type: http
+      scheme: bearer
+      bearerFormat: Sanctum Token
+
+  # --------------------------------------------------------------------------
+  # Reusable Schemas
+  # --------------------------------------------------------------------------
+  schemas:
+
+    # Basic
+    MoneyAmount:
+      type: string
+      format: decimal
+      example: "150.00"
+      description: Valor monetário com 2 casas decimais
+
+    Ulid:
+      type: string
+      example: "01JMXXXXXXXXXXXXXXXX"
+      description: Identificador único lexicograficamente ordenável
+
+    AccountNumber:
+      type: string
+      pattern: '^\d{6}-\d$'
+      example: "123456-7"
+      description: Número de conta no formato xxxxxx-d
+
+    # User
+    UserProfile:
+      type: object
+      properties:
+        id:
+          type: integer
+          example: 1
+        name:
+          type: string
+          example: Alice Silva
+        email:
+          type: string
+          format: email
+          example: alice@demo.com
+        document:
+          type: string
+          example: "529.982.247-25"
+          description: CPF ou CNPJ formatado
+        document_type:
+          type: string
+          enum: [cpf, cnpj]
+          example: cpf
+        balance:
+          $ref: '#/components/schemas/MoneyAmount'
+        account_number:
+          $ref: '#/components/schemas/AccountNumber'
+        email_verified:
+          type: boolean
+          example: true
+        created_at:
+          type: string
+          format: date-time
+
+    TransactionUser:
+      type: object
+      description: Resumo do usuário dentro de uma transação
+      properties:
+        id:
+          type: integer
+          example: 1
+        name:
+          type: string
+          example: Alice Silva
+        email:
+          type: string
+          format: email
+          example: alice@demo.com
+
+    # Transaction
+    Transaction:
+      type: object
+      properties:
+        ulid:
+          $ref: '#/components/schemas/Ulid'
+        type:
+          type: string
+          enum: [deposit, transfer, reversal]
+          example: transfer
+        type_label:
+          type: string
+          enum: ["Depósito", "Transferência", "Estorno"]
+          example: "Transferência"
+        status:
+          type: string
+          enum: [pending, completed, reversed, failed]
+          example: completed
+        status_label:
+          type: string
+          enum: ["Pendente", "Concluída", "Estornada", "Falhou"]
+          example: "Concluída"
+        amount:
+          $ref: '#/components/schemas/MoneyAmount'
+        description:
+          type: string
+          nullable: true
+          example: "Aluguel"
+        sender:
+          $ref: '#/components/schemas/TransactionUser'
+        recipient:
+          $ref: '#/components/schemas/TransactionUser'
+        is_reversible:
+          type: boolean
+          example: true
+        metadata:
+          type: object
+          nullable: true
+        scheduled_at:
+          type: string
+          format: date-time
+          nullable: true
+        delay_seconds:
+          type: integer
+          nullable: true
+          example: 10
+        created_at:
+          type: string
+          format: date-time
+
+    # Pix Key
+    PixKey:
+      type: object
+      properties:
+        id:
+          type: integer
+          example: 1
+        type:
+          type: string
+          enum: [email, phone, document]
+          example: phone
+        type_label:
+          type: string
+          enum: ["E-mail", "Celular", "CPF/CNPJ"]
+          example: "Celular"
+        key:
+          type: string
+          example: "11999990000"
+        key_masked:
+          type: string
+          example: "(11) 99999-0000"
+          description: Chave mascarada para exibição
+        status:
+          type: boolean
+          example: true
+          description: true = ativa, false = inativa
+        created_at:
+          type: string
+          format: date-time
+
+    # Favorite Account
+    FavoriteAccount:
+      type: object
+      properties:
+        id:
+          type: integer
+          example: 1
+        account:
+          type: object
+          properties:
+            id:
+              type: integer
+              example: 2
+            name:
+              type: string
+              example: Bob Santos
+            email:
+              type: string
+              format: email
+              example: bob@demo.com
+            account_number:
+              $ref: '#/components/schemas/AccountNumber'
+        created_at:
+          type: string
+          format: date-time
+
+    # Pagination wrapper
+    PaginatedTransactions:
+      type: object
+      properties:
+        data:
+          type: array
+          items:
+            $ref: '#/components/schemas/Transaction'
+        current_page:
+          type: integer
+        last_page:
+          type: integer
+        per_page:
+          type: integer
+        total:
+          type: integer
+        from:
+          type: integer
+        to:
+          type: integer
+
+    # Errors
+    Error422:
+      type: object
+      properties:
+        message:
+          type: string
+          example: "The given data was invalid."
+        errors:
+          type: object
+          additionalProperties:
+            type: array
+            items:
+              type: string
+      example:
+        message: "The given data was invalid."
+        errors:
+          amount: ["The amount must be at least 0.01."]
+
+    Error401:
+      type: object
+      properties:
+        message:
+          type: string
+          example: "Unauthenticated."
+
+    Error403:
+      type: object
+      properties:
+        message:
+          type: string
+          example: "E-mail não verificado. Por favor, verifique seu e-mail antes de continuar."
+
+    Error404:
+      type: object
+      properties:
+        message:
+          type: string
+          example: "Destinatário não encontrado."
+
+    Error429:
+      type: object
+      properties:
+        message:
+          type: string
+          example: "Too Many Attempts."
+
+  # --------------------------------------------------------------------------
+  # Reusable Responses
+  # --------------------------------------------------------------------------
+  responses:
+    Unauthorized:
+      description: Token ausente ou inválido
+      content:
+        application/json:
+          schema:
+            $ref: '#/components/schemas/Error401'
+
+    Forbidden:
+      description: E-mail não verificado ou acesso negado
+      content:
+        application/json:
+          schema:
+            $ref: '#/components/schemas/Error403'
+
+    NotFound:
+      description: Recurso não encontrado
+      content:
+        application/json:
+          schema:
+            $ref: '#/components/schemas/Error404'
+
+    UnprocessableEntity:
+      description: Falha de validação ou regra de negócio
+      content:
+        application/json:
+          schema:
+            $ref: '#/components/schemas/Error422'
+
+    TooManyRequests:
+      description: Rate limit excedido
+      content:
+        application/json:
+          schema:
+            $ref: '#/components/schemas/Error429'
+
+# ===========================================================================
+# PATHS
+# ===========================================================================
+paths:
+
+  # --------------------------------------------------------------------------
+  # Sistema
+  # --------------------------------------------------------------------------
+  /api/health:
+    get:
+      tags: [Sistema]
+      summary: Health check
+      description: Verifica se a API está operacional.
+      responses:
+        '200':
+          description: Aplicação saudável
+          content:
+            application/json:
+              schema:
+                type: object
+                properties:
+                  status:
+                    type: string
+                    example: ok
+                  timestamp:
+                    type: string
+                    format: date-time
+
+  /api/wallet-config:
+    get:
+      tags: [Sistema]
+      summary: Configurações da carteira
+      description: Retorna parâmetros públicos da carteira, como o delay de DOC/TED.
+      responses:
+        '200':
+          description: Configurações
+          content:
+            application/json:
+              schema:
+                type: object
+                properties:
+                  doc_ted_delay_seconds:
+                    type: integer
+                    example: 10
+                    description: Segundos de delay para crédito de DOC/TED
+
+  # --------------------------------------------------------------------------
+  # Auth — Público
+  # --------------------------------------------------------------------------
+  /api/auth/register:
+    post:
+      tags: [Auth]
+      summary: Cadastrar novo usuário
+      description: |
+        Cria um novo usuário. Um e-mail de verificação é enviado automaticamente.
+        O login é bloqueado até que o e-mail seja verificado.
+      requestBody:
+        required: true
+        content:
+          application/json:
+            schema:
+              type: object
+              required: [name, email, document, password, password_confirmation]
+              properties:
+                name:
+                  type: string
+                  minLength: 3
+                  maxLength: 255
+                  example: Alice Silva
+                email:
+                  type: string
+                  format: email
+                  example: alice@demo.com
+                document:
+                  type: string
+                  description: CPF (11 dígitos) ou CNPJ (14 dígitos), com ou sem formatação
+                  example: "52998224725"
+                phone:
+                  type: string
+                  description: Celular com DDD (10–11 dígitos). Opcional — cadastra chave Pix automaticamente.
+                  minLength: 10
+                  maxLength: 11
+                  example: "11999990000"
+                password:
+                  type: string
+                  format: password
+                  minLength: 8
+                  example: "secret123"
+                password_confirmation:
+                  type: string
+                  format: password
+                  example: "secret123"
+      responses:
+        '201':
+          description: Usuário criado com sucesso
+          content:
+            application/json:
+              schema:
+                type: object
+                properties:
+                  message:
+                    type: string
+                    example: "Cadastro realizado com sucesso. Verifique seu e-mail para ativar a conta."
+                  user:
+                    $ref: '#/components/schemas/UserProfile'
+        '422':
+          $ref: '#/components/responses/UnprocessableEntity'
+        '429':
+          $ref: '#/components/responses/TooManyRequests'
+
+  /api/auth/login:
+    post:
+      tags: [Auth]
+      summary: Login
+      description: Autentica o usuário e retorna um Bearer token. O e-mail deve estar verificado.
+      requestBody:
+        required: true
+        content:
+          application/json:
+            schema:
+              type: object
+              required: [email, password]
+              properties:
+                email:
+                  type: string
+                  format: email
+                  example: alice@demo.com
+                password:
+                  type: string
+                  format: password
+                  example: password
+      responses:
+        '200':
+          description: Login bem-sucedido
+          content:
+            application/json:
+              schema:
+                type: object
+                properties:
+                  token:
+                    type: string
+                    example: "1|xxxxxxxxxxxxxxxxxxxxxxxx"
+                  user:
+                    $ref: '#/components/schemas/UserProfile'
+        '403':
+          $ref: '#/components/responses/Forbidden'
+        '422':
+          $ref: '#/components/responses/UnprocessableEntity'
+        '429':
+          $ref: '#/components/responses/TooManyRequests'
+
+  /api/auth/check-document:
+    get:
+      tags: [Auth]
+      summary: Verificar disponibilidade de CPF/CNPJ
+      description: Verifica se um documento já está cadastrado no sistema.
+      parameters:
+        - in: query
+          name: document
+          required: true
+          schema:
+            type: string
+            example: "52998224725"
+          description: CPF ou CNPJ com ou sem formatação
+      responses:
+        '200':
+          description: Resultado da verificação
+          content:
+            application/json:
+              schema:
+                type: object
+                properties:
+                  available:
+                    type: boolean
+                    example: true
+        '422':
+          $ref: '#/components/responses/UnprocessableEntity'
+
+  /api/auth/forgot-password:
+    post:
+      tags: [Auth]
+      summary: Solicitar redefinição de senha
+      description: Envia um e-mail com link para redefinição de senha.
+      requestBody:
+        required: true
+        content:
+          application/json:
+            schema:
+              type: object
+              required: [email, document]
+              properties:
+                email:
+                  type: string
+                  format: email
+                  example: alice@demo.com
+                document:
+                  type: string
+                  description: CPF/CNPJ do usuário (confirmação adicional de identidade)
+                  example: "52998224725"
+      responses:
+        '200':
+          description: E-mail enviado (ou silenciosamente ignorado se não encontrado)
+          content:
+            application/json:
+              schema:
+                type: object
+                properties:
+                  message:
+                    type: string
+                    example: "Link de redefinição enviado para o e-mail, se ele estiver cadastrado."
+        '422':
+          $ref: '#/components/responses/UnprocessableEntity'
+
+  /api/auth/reset-password:
+    post:
+      tags: [Auth]
+      summary: Redefinir senha
+      description: Redefine a senha usando o token do e-mail de recuperação.
+      requestBody:
+        required: true
+        content:
+          application/json:
+            schema:
+              type: object
+              required: [email, token, password, password_confirmation]
+              properties:
+                email:
+                  type: string
+                  format: email
+                  example: alice@demo.com
+                token:
+                  type: string
+                  example: "abc123token..."
+                password:
+                  type: string
+                  format: password
+                  minLength: 8
+                  example: "novaSenha123"
+                password_confirmation:
+                  type: string
+                  format: password
+                  example: "novaSenha123"
+      responses:
+        '200':
+          description: Senha redefinida com sucesso
+          content:
+            application/json:
+              schema:
+                type: object
+                properties:
+                  message:
+                    type: string
+                    example: "Senha redefinida com sucesso."
+        '422':
+          $ref: '#/components/responses/UnprocessableEntity'
+
+  /api/auth/resend-verification-public:
+    post:
+      tags: [Auth]
+      summary: Reenviar e-mail de verificação (público)
+      description: Reenvio para usuários que ainda não fizeram login.
+      requestBody:
+        required: true
+        content:
+          application/json:
+            schema:
+              type: object
+              required: [email]
+              properties:
+                email:
+                  type: string
+                  format: email
+                  example: alice@demo.com
+      responses:
+        '200':
+          description: E-mail reenviado
+          content:
+            application/json:
+              schema:
+                type: object
+                properties:
+                  message:
+                    type: string
+                    example: "E-mail de verificação reenviado."
+        '422':
+          $ref: '#/components/responses/UnprocessableEntity'
+
+  /api/auth/verify-email/{id}/{hash}:
+    get:
+      tags: [Auth]
+      summary: Verificar e-mail
+      description: |
+        Endpoint chamado pelo link do e-mail enviado após o cadastro.
+        É uma URL assinada — os parâmetros são gerados automaticamente.
+        Redireciona para o frontend após validar.
+      parameters:
+        - in: path
+          name: id
+          required: true
+          schema:
+            type: integer
+          example: 1
+        - in: path
+          name: hash
+          required: true
+          schema:
+            type: string
+          example: "abc123..."
+        - in: query
+          name: expires
+          required: true
+          schema:
+            type: integer
+          description: Timestamp de expiração (parâmetro da URL assinada)
+        - in: query
+          name: signature
+          required: true
+          schema:
+            type: string
+          description: Assinatura HMAC da URL
+      responses:
+        '302':
+          description: Redireciona para o frontend com resultado
+        '403':
+          description: Link inválido ou expirado
+
+  # --------------------------------------------------------------------------
+  # Auth — Autenticado
+  # --------------------------------------------------------------------------
+  /api/auth/logout:
+    post:
+      tags: [Auth]
+      summary: Logout
+      description: Invalida o token de acesso atual.
+      security:
+        - BearerAuth: []
+      responses:
+        '200':
+          description: Sessão encerrada
+          content:
+            application/json:
+              schema:
+                type: object
+                properties:
+                  message:
+                    type: string
+                    example: "Logout realizado com sucesso."
+        '401':
+          $ref: '#/components/responses/Unauthorized'
+
+  /api/auth/me:
+    get:
+      tags: [Auth]
+      summary: Perfil do usuário autenticado
+      security:
+        - BearerAuth: []
+      responses:
+        '200':
+          description: Perfil completo
+          content:
+            application/json:
+              schema:
+                $ref: '#/components/schemas/UserProfile'
+        '401':
+          $ref: '#/components/responses/Unauthorized'
+
+  /api/auth/resend-verification:
+    post:
+      tags: [Auth]
+      summary: Reenviar e-mail de verificação (autenticado)
+      description: Reenvio para o usuário atualmente logado que ainda não verificou o e-mail.
+      security:
+        - BearerAuth: []
+      responses:
+        '200':
+          description: E-mail reenviado
+          content:
+            application/json:
+              schema:
+                type: object
+                properties:
+                  message:
+                    type: string
+                    example: "E-mail de verificação reenviado."
+        '401':
+          $ref: '#/components/responses/Unauthorized'
+
+  # --------------------------------------------------------------------------
+  # Conta
+  # --------------------------------------------------------------------------
+  /api/user/account:
+    get:
+      tags: [Conta]
+      summary: Dados da conta
+      description: Retorna o número de conta e saldo atual do usuário autenticado.
+      security:
+        - BearerAuth: []
+      responses:
+        '200':
+          description: Dados da conta
+          content:
+            application/json:
+              schema:
+                type: object
+                properties:
+                  account_number:
+                    $ref: '#/components/schemas/AccountNumber'
+                  balance:
+                    $ref: '#/components/schemas/MoneyAmount'
+        '401':
+          $ref: '#/components/responses/Unauthorized'
+        '403':
+          $ref: '#/components/responses/Forbidden'
+
+  /api/user/lookup:
+    get:
+      tags: [Conta]
+      summary: Buscar destinatário
+      description: |
+        Localiza outro usuário pelo tipo de identificador informado.
+        Usado na tela de transferência para confirmar quem é o destinatário antes de enviar.
+      security:
+        - BearerAuth: []
+      parameters:
+        - in: query
+          name: type
+          required: true
+          schema:
+            type: string
+            enum: [pix_key, account_number]
+          example: pix_key
+          description: Tipo de busca
+        - in: query
+          name: query
+          required: true
+          schema:
+            type: string
+          example: "11999990000"
+          description: Valor da chave Pix ou número de conta
+      responses:
+        '200':
+          description: Destinatário encontrado
+          content:
+            application/json:
+              schema:
+                type: object
+                properties:
+                  id:
+                    type: integer
+                    example: 2
+                  name:
+                    type: string
+                    example: Bob Santos
+                  account_number:
+                    $ref: '#/components/schemas/AccountNumber'
+        '401':
+          $ref: '#/components/responses/Unauthorized'
+        '403':
+          $ref: '#/components/responses/Forbidden'
+        '404':
+          $ref: '#/components/responses/NotFound'
+        '422':
+          $ref: '#/components/responses/UnprocessableEntity'
+
+  # --------------------------------------------------------------------------
+  # Chaves Pix
+  # --------------------------------------------------------------------------
+  /api/pix-keys:
+    get:
+      tags: [Chaves Pix]
+      summary: Listar chaves Pix
+      description: |
+        Retorna as chaves Pix do usuário autenticado.
+        Chaves de e-mail e CPF/CNPJ são criadas automaticamente no cadastro.
+        Apenas chaves do tipo **phone** podem ser adicionadas/removidas manualmente.
+      security:
+        - BearerAuth: []
+      responses:
+        '200':
+          description: Lista de chaves
+          content:
+            application/json:
+              schema:
+                type: object
+                properties:
+                  data:
+                    type: array
+                    items:
+                      $ref: '#/components/schemas/PixKey'
+        '401':
+          $ref: '#/components/responses/Unauthorized'
+        '403':
+          $ref: '#/components/responses/Forbidden'
+
+    post:
+      tags: [Chaves Pix]
+      summary: Cadastrar chave de celular
+      description: Adiciona uma nova chave Pix do tipo **phone** (celular com DDD).
+      security:
+        - BearerAuth: []
+      requestBody:
+        required: true
+        content:
+          application/json:
+            schema:
+              type: object
+              required: [type, key]
+              properties:
+                type:
+                  type: string
+                  enum: [phone]
+                  example: phone
+                key:
+                  type: string
+                  description: Número com DDD, apenas dígitos (10–11 caracteres)
+                  minLength: 10
+                  maxLength: 11
+                  example: "11999990000"
+      responses:
+        '201':
+          description: Chave criada
+          content:
+            application/json:
+              schema:
+                type: object
+                properties:
+                  data:
+                    $ref: '#/components/schemas/PixKey'
+        '401':
+          $ref: '#/components/responses/Unauthorized'
+        '403':
+          $ref: '#/components/responses/Forbidden'
+        '422':
+          $ref: '#/components/responses/UnprocessableEntity'
+
+  /api/pix-keys/{id}/toggle:
+    patch:
+      tags: [Chaves Pix]
+      summary: Ativar / Desativar chave Pix
+      description: Alterna o status de uma chave Pix entre ativa e inativa.
+      security:
+        - BearerAuth: []
+      parameters:
+        - in: path
+          name: id
+          required: true
+          schema:
+            type: integer
+          example: 1
+      responses:
+        '200':
+          description: Status alterado
+          content:
+            application/json:
+              schema:
+                type: object
+                properties:
+                  data:
+                    $ref: '#/components/schemas/PixKey'
+        '401':
+          $ref: '#/components/responses/Unauthorized'
+        '403':
+          $ref: '#/components/responses/Forbidden'
+        '404':
+          $ref: '#/components/responses/NotFound'
+
+  /api/pix-keys/{id}:
+    delete:
+      tags: [Chaves Pix]
+      summary: Remover chave de celular
+      description: Remove uma chave Pix do tipo **phone**. Chaves de e-mail e CPF/CNPJ não podem ser removidas.
+      security:
+        - BearerAuth: []
+      parameters:
+        - in: path
+          name: id
+          required: true
+          schema:
+            type: integer
+          example: 1
+      responses:
+        '200':
+          description: Chave removida
+          content:
+            application/json:
+              schema:
+                type: object
+                properties:
+                  message:
+                    type: string
+                    example: "Chave Pix removida com sucesso."
+        '401':
+          $ref: '#/components/responses/Unauthorized'
+        '403':
+          $ref: '#/components/responses/Forbidden'
+        '404':
+          $ref: '#/components/responses/NotFound'
+        '422':
+          $ref: '#/components/responses/UnprocessableEntity'
+
+  # --------------------------------------------------------------------------
+  # Favoritos
+  # --------------------------------------------------------------------------
+  /api/favorites:
+    get:
+      tags: [Favoritos]
+      summary: Listar contas favoritas
+      security:
+        - BearerAuth: []
+      responses:
+        '200':
+          description: Lista de favoritos
+          content:
+            application/json:
+              schema:
+                type: object
+                properties:
+                  data:
+                    type: array
+                    items:
+                      $ref: '#/components/schemas/FavoriteAccount'
+        '401':
+          $ref: '#/components/responses/Unauthorized'
+        '403':
+          $ref: '#/components/responses/Forbidden'
+
+    post:
+      tags: [Favoritos]
+      summary: Adicionar favorito
+      description: Adiciona outro usuário à lista de contas favoritas.
+      security:
+        - BearerAuth: []
+      requestBody:
+        required: true
+        content:
+          application/json:
+            schema:
+              type: object
+              required: [favorite_user_id]
+              properties:
+                favorite_user_id:
+                  type: integer
+                  description: ID do usuário a ser favoritado
+                  example: 2
+      responses:
+        '201':
+          description: Favorito adicionado
+          content:
+            application/json:
+              schema:
+                type: object
+                properties:
+                  data:
+                    $ref: '#/components/schemas/FavoriteAccount'
+        '401':
+          $ref: '#/components/responses/Unauthorized'
+        '403':
+          $ref: '#/components/responses/Forbidden'
+        '422':
+          description: Validação falhou ou regra de negócio violada (auto-favorito, já favoritado)
+          content:
+            application/json:
+              schema:
+                $ref: '#/components/schemas/Error422'
+
+  /api/favorites/{id}:
+    delete:
+      tags: [Favoritos]
+      summary: Remover favorito
+      security:
+        - BearerAuth: []
+      parameters:
+        - in: path
+          name: id
+          required: true
+          schema:
+            type: integer
+          example: 1
+      responses:
+        '200':
+          description: Favorito removido
+          content:
+            application/json:
+              schema:
+                type: object
+                properties:
+                  message:
+                    type: string
+                    example: "Conta favorita removida com sucesso."
+        '401':
+          $ref: '#/components/responses/Unauthorized'
+        '403':
+          $ref: '#/components/responses/Forbidden'
+        '404':
+          $ref: '#/components/responses/NotFound'
+
+  # --------------------------------------------------------------------------
+  # Transações
+  # --------------------------------------------------------------------------
+  /api/transactions:
+    get:
+      tags: [Transações]
+      summary: Listar transações
+      description: Retorna as transações paginadas do usuário autenticado (enviadas e recebidas).
+      security:
+        - BearerAuth: []
+      parameters:
+        - in: query
+          name: page
+          schema:
+            type: integer
+            default: 1
+          description: Página de resultados
+      responses:
+        '200':
+          description: Lista paginada de transações
+          content:
+            application/json:
+              schema:
+                $ref: '#/components/schemas/PaginatedTransactions'
+        '401':
+          $ref: '#/components/responses/Unauthorized'
+        '403':
+          $ref: '#/components/responses/Forbidden'
+
+  /api/transactions/{ulid}:
+    get:
+      tags: [Transações]
+      summary: Detalhes de uma transação
+      security:
+        - BearerAuth: []
+      parameters:
+        - in: path
+          name: ulid
+          required: true
+          schema:
+            $ref: '#/components/schemas/Ulid'
+          example: "01JMXXXXXXXXXXXXXXXX"
+      responses:
+        '200':
+          description: Detalhes da transação
+          content:
+            application/json:
+              schema:
+                type: object
+                properties:
+                  data:
+                    $ref: '#/components/schemas/Transaction'
+        '401':
+          $ref: '#/components/responses/Unauthorized'
+        '403':
+          $ref: '#/components/responses/Forbidden'
+        '404':
+          $ref: '#/components/responses/NotFound'
+
+  /api/transactions/deposit:
+    post:
+      tags: [Transações]
+      summary: Depositar
+      description: Credita um valor na conta do usuário autenticado.
+      security:
+        - BearerAuth: []
+      requestBody:
+        required: true
+        content:
+          application/json:
+            schema:
+              type: object
+              required: [amount]
+              properties:
+                amount:
+                  type: number
+                  format: float
+                  minimum: 0.01
+                  example: 500.00
+                  description: Valor a depositar (mínimo R$ 0,01)
+                description:
+                  type: string
+                  nullable: true
+                  example: "Salário de janeiro"
+      responses:
+        '201':
+          description: Depósito realizado
+          content:
+            application/json:
+              schema:
+                type: object
+                properties:
+                  data:
+                    $ref: '#/components/schemas/Transaction'
+        '401':
+          $ref: '#/components/responses/Unauthorized'
+        '403':
+          $ref: '#/components/responses/Forbidden'
+        '422':
+          $ref: '#/components/responses/UnprocessableEntity'
+
+  /api/transactions/transfer:
+    post:
+      tags: [Transações]
+      summary: Transferir
+      description: |
+        Realiza uma transferência para outro usuário.
+
+        **Tipos de transferência:**
+        - `pix` — Liquidação imediata e síncrona. Requer `recipient_pix_key` (chave Pix ativa do destinatário).
+        - `doc_ted` — Débito imediato no remetente; crédito assíncrono no destinatário após `DOC_TED_DELAY_SECONDS`. Requer `recipient_account` (número de conta no formato `xxxxxx-d`).
+      security:
+        - BearerAuth: []
+      requestBody:
+        required: true
+        content:
+          application/json:
+            schema:
+              type: object
+              required: [transfer_type, amount]
+              properties:
+                transfer_type:
+                  type: string
+                  enum: [pix, doc_ted]
+                  example: pix
+                recipient_pix_key:
+                  type: string
+                  description: Obrigatório quando `transfer_type = pix`. Chave Pix ativa do destinatário.
+                  example: "11999990000"
+                recipient_account:
+                  type: string
+                  description: Obrigatório quando `transfer_type = doc_ted`. Número de conta do destinatário.
+                  pattern: '^\d{6}-\d$'
+                  example: "654321-0"
+                amount:
+                  type: number
+                  format: float
+                  minimum: 0.01
+                  example: 150.00
+                description:
+                  type: string
+                  nullable: true
+                  example: "Pagamento de aluguel"
+            examples:
+              pix:
+                summary: Transferência PIX
+                value:
+                  transfer_type: pix
+                  recipient_pix_key: "11999990000"
+                  amount: 150.00
+                  description: "Pagamento"
+              doc_ted:
+                summary: Transferência DOC/TED
+                value:
+                  transfer_type: doc_ted
+                  recipient_account: "654321-0"
+                  amount: 300.00
+      responses:
+        '201':
+          description: Transferência criada
+          content:
+            application/json:
+              schema:
+                type: object
+                properties:
+                  data:
+                    $ref: '#/components/schemas/Transaction'
+              examples:
+                pix:
+                  summary: PIX — status completed
+                  value:
+                    data:
+                      ulid: "01JMXXXXXXXXXXXXXXXX"
+                      type: transfer
+                      type_label: "Transferência"
+                      status: completed
+                      status_label: "Concluída"
+                      amount: "150.00"
+                doc_ted:
+                  summary: DOC/TED — status pending
+                  value:
+                    data:
+                      ulid: "01JMYYYYYYYYYYYYYY"
+                      type: transfer
+                      type_label: "Transferência"
+                      status: pending
+                      status_label: "Pendente"
+                      amount: "300.00"
+                      delay_seconds: 10
+        '401':
+          $ref: '#/components/responses/Unauthorized'
+        '403':
+          $ref: '#/components/responses/Forbidden'
+        '404':
+          description: Destinatário não encontrado
+          content:
+            application/json:
+              schema:
+                $ref: '#/components/schemas/Error404'
+        '422':
+          description: |
+            Falha de validação ou regra de negócio:
+            - Saldo insuficiente
+            - Transferência para si mesmo
+          content:
+            application/json:
+              schema:
+                $ref: '#/components/schemas/Error422'
+
+  /api/transactions/{ulid}/reverse:
+    post:
+      tags: [Transações]
+      summary: Estornar transação
+      description: |
+        Estorna uma transação elegível.
+
+        **Condições para reversão:**
+        - Depósito: sempre reversível enquanto o status for `completed`
+        - Transferência: reversível se o status for `completed` e o saldo do destinatário for suficiente para o estorno
+        - Transações `pending`, `reversed` ou `failed` não são reversíveis
+      security:
+        - BearerAuth: []
+      parameters:
+        - in: path
+          name: ulid
+          required: true
+          schema:
+            $ref: '#/components/schemas/Ulid'
+          example: "01JMXXXXXXXXXXXXXXXX"
+      responses:
+        '201':
+          description: Estorno realizado — retorna a transação de estorno criada
+          content:
+            application/json:
+              schema:
+                type: object
+                properties:
+                  data:
+                    $ref: '#/components/schemas/Transaction'
+        '401':
+          $ref: '#/components/responses/Unauthorized'
+        '403':
+          $ref: '#/components/responses/Forbidden'
+        '404':
+          $ref: '#/components/responses/NotFound'
+        '422':
+          description: Transação não é reversível
+          content:
+            application/json:
+              schema:
+                $ref: '#/components/schemas/Error422'
+              example:
+                message: "Esta transação não pode ser estornada."

@@ -1,0 +1,9 @@
+# Exclude heavy/irrelevant directories from Docker build context
+api/
+docker/
+node_modules/
+dist/
+.git/
+.gitignore
+README.md
+docker-compose.yml

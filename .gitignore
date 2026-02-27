@@ -20,6 +20,7 @@ api/storage/framework/testing/*
 api/storage/app/public/*
 !api/storage/app/public/.gitkeep
 api/storage/logs/*.log
+api/database/backups/
 
 # Symlink criado pelo entrypoint (aponta para path interno do container)
 api/public/storage
